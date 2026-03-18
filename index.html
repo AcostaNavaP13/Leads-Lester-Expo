@@ -112,11 +112,12 @@ const App = () => {
   });
 
   useEffect(() => {
-    (async () => {
-      const cloud = await FirebaseService.loadLeads();
-      if (cloud) { setLeads(cloud); localStorage.setItem('lester_expo_leads', JSON.stringify(cloud)); }
-      else { try { const s = localStorage.getItem('lester_expo_leads'); if(s) setLeads(JSON.parse(s)); } catch(e){} }
-    })();
+    // Primero cargar de localStorage (instantáneo)
+    try { const s = localStorage.getItem('lester_expo_leads'); if(s) setLeads(JSON.parse(s)); } catch(e){}
+    // Luego intentar sincronizar desde Firebase (en background)
+    FirebaseService.loadLeads().then(cloud => {
+      if(cloud && cloud.length > 0) { setLeads(cloud); localStorage.setItem('lester_expo_leads', JSON.stringify(cloud)); }
+    }).catch(e => console.warn('Firebase sync failed:', e));
   }, []);
 
   const onChange = useCallback((e) => {
@@ -134,31 +135,43 @@ const App = () => {
     setTemp('Warm');
   }, []);
 
-  const saveLead = useCallback(async () => {
+  const saveLead = useCallback(() => {
     const lead = { id:Date.now(), fecha:new Date().toLocaleString('es-MX'), ...form, temperatura:temp };
-    const fbId = await FirebaseService.saveLead({ nombre:lead.nombre,empresa:lead.empresa,telefono:lead.telefono,email:lead.email,interes:lead.interes,temperatura:lead.temperatura,notas:lead.notas,fecha:lead.fecha });
-    if(fbId) lead.firebaseId = fbId;
+    // PRIMERO: guardar localmente (instantáneo)
     const upd = [lead,...leads];
     setLeads(upd);
     localStorage.setItem('lester_expo_leads', JSON.stringify(upd));
     resetForm(); setStep(1);
-    flash('success', fbId ? 'Prospecto guardado en la nube ☁️ y localmente.' : 'Prospecto integrado a la base de datos.');
+    flash('success', '✅ Prospecto guardado exitosamente.');
+    // DESPUÉS: sincronizar con Firebase en background (sin bloquear)
+    FirebaseService.saveLead({ nombre:lead.nombre,empresa:lead.empresa,telefono:lead.telefono,email:lead.email,interes:lead.interes,temperatura:lead.temperatura,notas:lead.notas,fecha:lead.fecha
+    }).then(fbId => {
+      if(fbId) {
+        lead.firebaseId = fbId;
+        const updated = JSON.parse(localStorage.getItem('lester_expo_leads')||'[]');
+        const idx = updated.findIndex(l => l.id === lead.id);
+        if(idx >= 0) { updated[idx].firebaseId = fbId; localStorage.setItem('lester_expo_leads', JSON.stringify(updated)); }
+        console.log('☁️ Sincronizado con Firebase:', fbId);
+      }
+    }).catch(e => console.warn('Firebase sync pendiente:', e));
   }, [form, temp, leads, resetForm, flash]);
 
-  const saveAndEmail = useCallback(async () => {
+  const saveAndEmail = useCallback(() => {
     if(!form.email){ alert('El prospecto no proporcionó correo.'); return; }
     const subj = encodeURIComponent('Gracias por visitarnos en nuestro Stand - Lester Colchones');
     const body = encodeURIComponent(`Estimado/a ${form.nombre},\n\nEs un placer saludarle de parte del equipo comercial de Lester Colchones.\n\nLe agradecemos profundamente el tiempo que nos dedicó durante su visita a nuestro stand. Para nosotros es fundamental mantener un estándar de excelencia, tanto en la calidad de nuestra "Ingeniería del descanso" como en la atención que brindamos a nuestros clientes y socios comerciales.\n\nCon el objetivo de seguir mejorando nuestros procesos de atención, le solicitamos amablemente un par de minutos de su valioso tiempo para calificar su experiencia con nosotros en el siguiente enlace:\n\nhttps://maps.app.goo.gl/fNbw3myZwuGP9aMk7?g_st=ic\n\nSus comentarios son una pieza clave para nuestra mejora continua.\n\nQuedamos a su entera disposición para dar seguimiento a los requerimientos conversados.\n\nAtentamente,\n\nEl Equipo Comercial\nLester Colchones\nIngeniería del Descanso`);
-    window.location.href = `mailto:${form.email}?subject=${subj}&body=${body}`;
-    await saveLead();
+    saveLead();
+    setTimeout(() => { window.location.href = `mailto:${form.email}?subject=${subj}&body=${body}`; }, 300);
   }, [form, saveLead]);
 
-  const deleteLead = useCallback(async (lead) => {
+  const deleteLead = useCallback((lead) => {
     if(!window.confirm('¿Confirmas la eliminación?')) return;
-    if(lead.firebaseId) await FirebaseService.removeLead(lead.firebaseId);
+    // Eliminar localmente primero
     const upd = leads.filter(l => l.id !== lead.id);
     setLeads(upd);
     localStorage.setItem('lester_expo_leads', JSON.stringify(upd));
+    // Eliminar de Firebase en background
+    if(lead.firebaseId) FirebaseService.removeLead(lead.firebaseId).catch(e => console.warn(e));
   }, [leads]);
 
   const exportCSV = useCallback(() => {
@@ -171,11 +184,13 @@ const App = () => {
     a.click();
   }, [leads]);
 
-  const goToDash = useCallback(async () => {
+  const goToDash = useCallback(() => {
     setView('dashboard');
+    // Intentar refrescar desde Firebase en background
     if(FirebaseService.isReady()){
-      const c = await FirebaseService.loadLeads();
-      if(c){ setLeads(c); localStorage.setItem('lester_expo_leads',JSON.stringify(c)); }
+      FirebaseService.loadLeads().then(c => {
+        if(c && c.length > 0){ setLeads(c); localStorage.setItem('lester_expo_leads',JSON.stringify(c)); }
+      }).catch(e => console.warn(e));
     }
   }, []);
 
